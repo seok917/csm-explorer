@@ -4,7 +4,7 @@
 """
 import pandas as pd, numpy as np, json, os, time, sys
 sys.path.insert(0, os.path.dirname(__file__))
-from guard import verify, facts_from
+from guard import verify, facts_from, rank_claims
 import seg
 D = seg.DATA
 t0 = time.perf_counter()
@@ -196,10 +196,11 @@ for co, g in mv.groupby('company'):
         a = AI.get(f'{co}|{r.year}')
         if a and a['status'] in ('ok', 'fixed'):                    # 숫자 대조를 통과한 AI 설명만 화면에 표시
             now = verify(a['text'], facts_from(rows[r.year]))          # 지금 원표와 다시 대조 — 원표가 고쳐진 뒤 AI가 다시 쓰기 전의 옛 숫자 설명은 숨김
-            if now['ok']:
+            bad_rank = rank_claims(a['text'], rows[r.year])            # 숫자는 맞아도 '가장 큰 변동은 …' 순위가 원표와 다르면 숨김
+            if now['ok'] and not bad_rank:
                 rows[r.year]['ai'] = dict(text=a['text'], guard=a['guard'], status=a['status'], model=a['model'])
             else:
-                print('[AI 설명 보류: 원표와 숫자 불일치 → 다음 AI 실행 때 다시 생성]', co, r.year, now['mismatches'][:3])
+                print('[AI 설명 보류: 원표와 숫자·순위 불일치 → 다음 AI 실행 때 다시 생성]', co, r.year, (now['mismatches'] + bad_rank)[:3])
     e = ae[ae.company == co].sort_values('year')
     l = lr[(lr.company == co) & lr.cat.isin(['합계', '건강'])].sort_values('year')
     c = ck[ck.company == co]
@@ -213,7 +214,11 @@ for co, g in mv.groupby('company'):
         checks=[dict(year=x.year, rule=x.rule, status=x.status, detail=x.detail, decision=x.decision, note=x.note) for x in c.itertuples()],
         notes=[dict(report=x.report, kind=x.kind, text=x.text.strip()) for x in n.itertuples()],
         schedule=sched_of(co), fisis=fisis_of(co), sens=sens_of(co)))
-data['companies'].sort(key=lambda d: -(d['years'].get('2025') or d['years'].get('2024'))['close'])
+_ann = [y for y in YEARS if len(y) == 4]
+def _last_close(d):   # 정렬 기준: 그 회사의 가장 최근 연간 기말(연간이 없으면 마지막 기간) — 연도를 코드에 적지 않음
+    ys = [y for y in reversed(_ann) if y in d['years']] or [y for y in reversed(YEARS) if y in d['years']]
+    return d['years'][ys[0]]['close']
+data['companies'].sort(key=lambda d: -_last_close(d))
 rules = sorted(set(ck.rule))
 data['fixes'] = fx.to_dict('records')
 # 원문 표 자동 추출 결과 (자동 vs 수작업 판독값)
@@ -283,4 +288,5 @@ def clean(o):   # NaN·numpy 값 → JSON 표준값
 json.dump(clean(data), open(f'{D}/web.json', 'w'), ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 print(f"회사 {len(data['companies'])} · 요약 문장 {sum(len(c['years']) for c in data['companies'])}개 · {time.perf_counter()-t0:.2f}초 · {os.path.getsize(f'{D}/web.json')/1024:.0f}KB")
 _d = SEGS[seg.SEG]['default']
-print(data['companies'][[c['name'] for c in data['companies']].index(_d)]['years']['2025']['summary'])
+_c = data['companies'][[c['name'] for c in data['companies']].index(_d)]
+print(_c['years'][next(y for y in reversed(_ann or YEARS) if y in _c['years'])]['summary'])

@@ -217,18 +217,25 @@ def summarize(E, mv):
     ALL = E
     E = E[E.main_fmt]                       # 회사의 주 형식끼리만 비교(형식이 다른 표는 다른 산출 기준)
     L = E[E.vintage == '당시']
-    a, b = L[L['at'] == '2024.12'].set_index('company'), L[L['at'] == '2025.12'].set_index('company')
+    # 비교할 두 연말은 자료에서 고름(연도를 코드에 적지 않음): 전년 말과 짝이 되는 회사가 충분히 모인(가장 많은 짝의 60% 이상) 가장 최근 연말.
+    # 새 연간 공시가 몇 곳만 들어온 시점에는 지난 짝을 유지하다가, 대부분 들어오면 자동으로 다음 해로 넘어감
+    ends = sorted({t for t in L['at'] if str(t).endswith('.12')})
+    pairs = [(f'{int(t[:4]) - 1}.12', t) for t in ends if f'{int(t[:4]) - 1}.12' in ends]
+    n_pair = {p: len(set(L[L['at'] == p[0]].company) & set(L[L['at'] == p[1]].company)) for p in pairs}
+    ya, yb = max((p for p in pairs if n_pair[p] >= 0.6 * max(n_pair.values())), key=lambda p: p[1]) if pairs else ('2024.12', '2025.12')
+    a, b = L[L['at'] == ya].set_index('company'), L[L['at'] == yb].set_index('company')
     both = a.index.intersection(b.index)
     d1 = (b.loc[both, 's1'] - a.loc[both, 's1']).abs()
     d10 = (b.loc[both, 's10p'] - a.loc[both, 's10p']).abs().dropna()
     x25 = b.dropna(subset=['s1'])
     mv = mv.assign(rr=-mv.release / (mv.close - mv.release))     # 화면의 상각률과 같은 식
-    m = a.join(mv[mv.year == '2025'].set_index('company').rr, how='inner').dropna(subset=['s1', 'rr'])
+    m = a.join(mv[mv.year == yb[:4]].set_index('company').rr, how='inner').dropna(subset=['s1', 'rr'])
     bt = L[L.bt_ratio.notna()].groupby('at').bt_ratio.median()
     R = ALL[ALL['at'] == '2023.12'].pivot_table(index='company', columns='report', values='s1')   # 기준 변경 탐지는 형식 구분 없이
     chg = [c for c in R.index if '2023.12' in R and '2024.12' in R and pd.notna(R.loc[c, '2023.12']) and pd.notna(R.loc[c, '2024.12'])
            and abs(R.loc[c, '2023.12'] - R.loc[c, '2024.12']) > 0.005]
-    out = dict(n_company=int(E.company.nunique()), n_stable=int(len(both)),
+    out = dict(year_a=ya[:4], year_b=yb[:4],              # 화면 문장에 쓸 비교 연도(n_2025·x25는 '뒤쪽 연말(year_b)' 값 — 열 이름은 그대로 둠)
+               n_company=int(E.company.nunique()), n_stable=int(len(both)),
                d_s1_median=round(float(d1.median()), 4), d_s10_median=round(float(d10.median()), 4),
                s1_range=[round(float(x25.s1.min()), 4), round(float(x25.s1.max()), 4)],
                s10_range=[round(float(x25.s10p.min()), 4), round(float(x25.s10p.max()), 4)], n_2025=int(len(x25)),

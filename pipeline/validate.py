@@ -1,5 +1,5 @@
 """
-2단계: 자동 검증 엔진 — 규칙 8개(R1~R8, 업권에 자료가 있는 것만)를 회사·연도마다 실행하고 결과를 checks.csv로 저장
+2단계: 자동 검증 엔진 — 규칙 9개(R1~R9, 업권에 자료가 있는 것만)를 회사·연도마다 실행하고 결과를 checks.csv로 저장
 상태: 통과 / 주의(사람 확인 필요) / 불일치 / 자료없음
 """
 import pandas as pd, numpy as np, os, sys, time
@@ -17,6 +17,15 @@ ORDER = sort_labels(mv.year)                      # 기간 목록은 데이터�
 TOL = lambda x: max(1.0, abs(x) * 0.001)          # 허용오차: 1억 원 또는 0.1% 중 큰 값
 out = []
 def add(co, y, rule, status, detail): out.append(dict(company=co, year=y, rule=rule, status=status, detail=detail))
+
+# FISIS 지표(build_fisis.py): 손익 통계(R9)와, 생보의 금감원 CSM 잔액(책임준비금 통계 SH156의 보험계약마진 → 분석 엑셀에 없는 새 기간의 R2)
+FM = f'{D}/fisis_metrics.csv'
+fm = pd.read_csv(FM, dtype={'year': str}) if os.path.exists(FM) else None
+API_CSM = ({(r.company, r.year): r.csm_fisis for r in fm.dropna(subset=['csm_fisis']).itertuples()}
+           if fm is not None and 'csm_fisis' in fm.columns else {})
+# 금감원 통계와 공시 주석의 CSM 범위가 같은 회사인가: 잔액이 있는 지난 기간이 모두 맞았던 회사만(라이나처럼 범위가 다른 회사는 새 기간도 대조하지 않음)
+_m = mv.merge(fz, on=['company', 'year']); _m = _m[_m.fisis_close.notna()]
+SCOPE_OK = {co: bool(len(g)) and all(abs(a - b) <= TOL(a) for a, b in zip(g.close, g.fisis_close)) for co, g in _m.groupby('company')}
 
 for _, r in mv.iterrows():
     co, y = r.company, r.year
@@ -44,6 +53,13 @@ for _, r in mv.iterrows():
             f'{what} vs FISIS {f.fisis_close.iloc[0]:,.0f}억 (차이 {d:,.1f}억)')
     elif len(f) and f.fisis_close.iloc[0] == 0:
         add(co, y, 'R2 금감원 잔액 대조', '자료없음', 'FISIS의 부채인 계약 CSM이 0(장기 계약이 모두 자산 쪽) → 당기·전기 표 연결로 선택, 금감원 대조 불가')
+    elif (co, y) in API_CSM and SCOPE_OK.get(co):
+        # 표를 고를 때 쓰지 않은 금감원 통계와의 대조 — 새 기간은 기초만 전년 기말에 맞춰 골랐으므로 기말은 독립 검증이 됨
+        d = round(r.close - API_CSM[(co, y)], 1) + 0.0
+        add(co, y, 'R2 금감원 잔액 대조', '통과' if abs(d) <= TOL(r.close) else '불일치',
+            f'DART 기말 {r.close:,.0f}억 vs FISIS {API_CSM[(co, y)]:,.0f}억 (차이 {d:,.1f}억) — 표 선택에 쓰지 않은 금감원 책임준비금 통계와의 독립 대조')
+    elif (co, y) in API_CSM:
+        add(co, y, 'R2 금감원 잔액 대조', '자료없음', '금감원 통계와 공시 주석의 CSM 집계 범위가 다른 회사(지난 기간 불일치) → 새 기간은 대조하지 않음')
     else:
         add(co, y, 'R2 금감원 잔액 대조', '자료없음', 'FISIS 잔액 미게시 또는 미수집')
     # R3 연속성: 당기 기초 = 전기 기말
@@ -105,6 +121,16 @@ if os.path.exists(AE):
             ok = abs(r.exp - r.re_exp) <= t and abs(r.act - r.re_act) <= t and abs(r.ae - r.re_ae) <= t
             add(co, y, 'R8 예실차 재공시 대조', '통과' if ok else '주의',
                 f'{y} 보고서 {r.exp:g}/{r.act:g}/{r.ae:+g} vs 다음 해 보고서의 전기 {r.re_exp:g}/{r.re_act:g}/{r.re_ae:+g} (예상/실제/예실차, 허용 ±{t:g}%p)')
+
+# R9 손익 항등식(금감원 FISIS 손익 통계): 보험손익 + 투자손익 = 영업이익 — 화면에 쓰는 손익 계정을 맞게 읽었는지 확인(화면 기간만)
+if fm is not None and {'ins_pl', 'inv_pl', 'op_pl'} <= set(fm.columns):
+    shown = set(zip(mv.company, mv.year))
+    for r in fm.dropna(subset=['ins_pl', 'inv_pl', 'op_pl']).itertuples():
+        if (r.company, r.year) not in shown:
+            continue
+        gap = round(r.ins_pl + r.inv_pl - r.op_pl, 1) + 0.0            # + 0.0: '-0.0억'으로 찍히지 않게
+        add(r.company, r.year, 'R9 손익 항등식', '통과' if abs(gap) <= max(1.0, abs(r.op_pl) * 0.001) else '불일치',
+            f'보험손익 {r.ins_pl:,.0f}억 + 투자손익 {r.inv_pl:,.0f}억 − 영업이익 {r.op_pl:,.0f}억 = {gap:,.1f}억 (금감원 FISIS 손익 통계)')
 
 ck = pd.DataFrame(out)
 # 검토 메모(사람이 원문을 확인하고 남긴 판단)를 결합 → 감사 추적

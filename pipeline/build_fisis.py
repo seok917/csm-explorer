@@ -23,6 +23,39 @@ def period(bm):
     return bm[:4] if bm.endswith('12') else (bm[:4] + ' 상반기' if bm.endswith('06') else None)
 
 
+# 손익·자본 통계표(업권별 번호만 다르고 계정 코드는 같음): 손익발생원천별 실적 · 재무상태표(부채·자본) · 책임준비금
+FIN_LISTS = {'life': dict(pl='SH155', bs='SH151', rsv='SH156'), 'nonlife': dict(pl='SI151', bs='SI147', rsv='SI152')}
+FIN_COLS = ['ins_pl', 'inv_pl', 'op_pl', 'net', 'equity', 'roe', 'csm_eq', 'rel_ins']
+
+
+def fin_metrics(f, mv):
+    """손익·자본 지표 (회사·기간별, 억 원·비율). 금감원 FISIS 별도 기준, 손익은 그해 1월부터의 누계(반기 값은 반기 누계)
+    - ins_pl 보험손익 · inv_pl 투자손익 · op_pl 영업이익(= 보험손익 + 투자손익, R9가 확인) · net 당기순이익 · equity 자본총계
+    - roe     : 당기순이익 ÷ 평균 자기자본((전년 말 + 당해 말) ÷ 2). 연간만 — 전년 말 자본이 통계에 없는 첫해(2023)와 반기는 비움
+    - csm_eq  : 기말 CSM(변동표) ÷ 자본총계 — 아직 이익으로 인식하지 않은 CSM이 자본의 몇 배인지
+    - rel_ins : CSM 상각(변동표) ÷ 보험손익 — 보험손익이 100억 원 이하면 비율이 흔들려 비움
+    통계표가 아직 수집되지 않은 업권·회사는 값이 비어 있을 뿐 오류가 나지 않음(생보는 SH155·SH151 수집 뒤부터)"""
+    L = FIN_LISTS[seg.SEG]
+
+    def pick(ln, cd):
+        g = f[(f.list_no == ln) & (f.account_cd == cd)]
+        g = g[~g['column'].astype(str).str.contains('구성비|당분기')]      # 금액 열만(재무상태표의 구성비 열 제외)
+        return g.groupby(['co', 'year']).v.first() / 1e8
+    out = pd.DataFrame({'ins_pl': pick(L['pl'], 'A'), 'inv_pl': pick(L['pl'], 'B'), 'op_pl': pick(L['pl'], 'C'),
+                        'net': pick(L['pl'], 'G'), 'equity': pick(L['bs'], 'F')})
+    if out.empty:                                                        # 통계표가 아직 없음 → 빈 열만(뒤 단계는 그대로 작동)
+        return pd.DataFrame(columns=FIN_COLS, index=pd.MultiIndex.from_arrays([[], []], names=['company', 'year']), dtype=float)
+    out.index = out.index.set_names(['company', 'year'])
+    prev = out.equity.copy()                                             # 전년 말 자본: 연간 기간 YYYY → YYYY−1
+    prev.index = pd.MultiIndex.from_tuples([(c, str(int(y) + 1) if len(y) == 4 else None) for c, y in prev.index], names=['company', 'year'])
+    avg = (out.equity + prev[prev.index.get_level_values('year').notna()].reindex(out.index)) / 2
+    out['roe'] = (out.net / avg).where(avg > 0)
+    out = out.join(mv[['close', 'release']], how='left')
+    out['csm_eq'] = (out.close / out.equity).where(out.equity > 0)
+    out['rel_ins'] = (-out.release / out.ins_pl).where(out.ins_pl > 100)
+    return out[FIN_COLS]
+
+
 def main_nonlife(f):
     """손보 지표(억 원·%·배). 금액은 그해 1월부터의 누계(반기 값은 반기 누계)
     - kics·kics_pre·p13·p25: 생보와 같은 뜻
@@ -54,6 +87,7 @@ def main_nonlife(f):
     mv = pd.read_csv(os.path.join(D, 'movement.csv'), dtype={'year': str}).set_index(['company', 'year'])
     out = out.join(mv.new.rename('new_csm'), how='left')
     out['multiple'] = (out.new_csm / out.init_m).where(out.init_m >= 30)
+    out = out.join(fin_metrics(f, mv), how='left')                     # 손익·자본 지표(보험손익·당기순이익·ROE 등)
     out = out.reset_index().drop(columns=['new_csm'])
     out.round(4).to_csv(os.path.join(D, 'fisis_metrics.csv'), index=False, encoding='utf-8-sig')
     print(f"FISIS 손보 지표 {len(out)}행 · 회사 {out.company.nunique()}곳")
@@ -84,6 +118,9 @@ def main():
     out = out.join(mv.new.rename('new_csm'), how='left')
     out['multiple'] = out.new_csm / out.prot_init
     out.loc[out.prot_init <= 0, 'multiple'] = None
+    # 금감원 통계의 CSM 잔액(책임준비금 통계의 보험계약마진, 억 원) — 분석 엑셀에 없는 새 기간의 R2(금감원 잔액 대조)에 씀
+    out['csm_fisis'] = (f[(f.list_no == 'SH156') & (f.account_cd == 'A113')].groupby(['co', 'year']).v.first() / 1e8).rename_axis(['company', 'year'])
+    out = out.join(fin_metrics(f, mv), how='left')                     # 손익·자본 지표(보험손익·당기순이익·ROE 등)
     out = out.reset_index().drop(columns=['ind_init', 'new_csm'])
     out.round(4).to_csv(os.path.join(D, 'fisis_metrics.csv'), index=False, encoding='utf-8-sig')
     print(f"FISIS 지표 {len(out)}행 · 회사 {out.company.nunique()}곳")

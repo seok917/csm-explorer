@@ -97,6 +97,7 @@ h1,h2,h3{text-wrap:balance;margin:0}
 .kpi .l{font-size:12px;color:var(--muted);letter-spacing:.02em}
 .kpi .v{font-size:21px;font-weight:600;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .d{font-size:12px;color:var(--muted)}
+@media (max-width:520px){.ov-tiles .v,.kpi .v{font-size:clamp(13px,4.1vw,20px);white-space:normal;overflow:visible;text-overflow:clip}}   /* 휴대폰: '67조 2,331…'처럼 끝자리·단위가 잘리지 않게 글자를 줄이고, 그래도 넘치면 줄바꿈 */
 .up{color:var(--pos)} .down{color:var(--neg)}
 /* 자동 요약 */
 .auto{margin-top:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 14px;align-items:start;padding:14px 16px;background:var(--accent-soft);border-radius:var(--r)}
@@ -220,6 +221,7 @@ footer{margin-top:28px;font-size:12px;color:var(--muted);border-top:1px solid va
   </section>
 
   <div id="viewOv" role="tabpanel" aria-labelledby="tabOv" hidden>
+    <div class="seg" id="ovView" role="group" aria-label="지표 묶음" style="margin-top:14px" hidden></div>
     <section class="ov-tiles" id="ovTiles" aria-label="업계 합계"></section>
     <section class="panel" style="margin-top:16px"><h2>이 기간에 눈에 띄는 점 <small>아래 표의 숫자로 자동 계산</small></h2><ul class="ovhi" id="ovHi"></ul></section>
     <section class="panel" style="margin-top:16px">
@@ -250,6 +252,12 @@ footer{margin-top:28px;font-size:12px;color:var(--muted);border-top:1px solid va
       <div><h3>연도별 손익 지표</h3><div class="tblwrap" id="mixTbl"></div></div>
     </div>
     <p class="note" id="mixNote" style="font-size:12px;color:var(--muted);margin:10px 0 0;line-height:1.6"></p>
+  </section>
+
+  <section class="panel" style="margin-top:16px" id="finPanel" hidden>
+    <h2>손익과 자본 <small>금감원 FISIS · 별도 기준 · 손익은 그해 1월부터의 누계</small></h2>
+    <div class="tblwrap" id="finTbl"></div>
+    <p class="note" id="finNote" style="font-size:12px;color:var(--muted);margin:10px 0 0;line-height:1.6"></p>
   </section>
 
   <section class="panel" style="margin-top:16px" id="aePanel">
@@ -329,6 +337,7 @@ footer{margin-top:28px;font-size:12px;color:var(--muted);border-top:1px solid va
       <div data-rule="R6"><b>R6 기준 변경 문구</b> 주석의 '제외하여 작성·제도변경·재작성' 등 탐지</div>
       <div data-rule="R7"><b>R7 예실차 산식</b> 예상손해율 − 실제손해율 = 공시 예실차(반올림 허용)</div>
       <div data-rule="R8"><b>R8 예실차 재공시</b> 그해 공시 값 = 다음 해 보고서가 다시 적은 전기 값</div>
+      <div data-rule="R9"><b>R9 손익 항등식</b> 보험손익 + 투자손익 = 영업이익(금감원 손익 통계)</div>
     </div>
   </section>
 
@@ -343,8 +352,12 @@ const C = D.companies; const byName = Object.fromEntries(C.map(c=>[c.name,c]));
 const SEG = D.meta.seg || {key:'life',label:'생명보험',page:'index.html',default:'신한라이프',ex:'신한, 삼성, 농협',quick:['신한라이프','삼성생명','한화생명','교보생명','NH농협생명','미래에셋생명']};
 const NL = SEG.key==='nonlife';
 const LSKEY = 'csm-explorer' + (SEG.key==='life'? '' : '-'+SEG.key);   // 업권마다 따로 기억(생보에서 고른 회사가 손보 화면에 섞이지 않게)
-let cur = { co: byName[SEG.default]? SEG.default : C[0].name, year: '2025', metric: 'close', tab: 'ov', ovSort: {k:'close', d:-1} };   // 첫 화면 = 업계 한눈에
+const ANNUAL = D.years.filter(y=>/^\d{4}$/.test(y));
+const LASTY = ANNUAL[ANNUAL.length-1] || D.years[D.years.length-1];   // 가장 최근 연간 기간 — 새 연간 공시가 들어오면 기본 화면이 자동으로 넘어감(연도를 코드에 적지 않음)
+const HASFIN = C.some(c=>Object.values(c.fisis||{}).some(f=>f.net!=null));   // 금감원 손익 통계가 수집된 업권에서만 '손익·자본' 보기를 보임
+let cur = { co: byName[SEG.default]? SEG.default : C[0].name, year: LASTY, metric: 'close', tab: 'ov', ovView: 'csm', ovSort: {k:'close', d:-1} };   // 첫 화면 = 업계 한눈에
 try { const s = JSON.parse(localStorage.getItem(LSKEY)||'null'); if (s && byName[s.co]) cur = Object.assign(cur, s); } catch(e){}
+if(!D.years.includes(cur.year)) cur.year = LASTY;
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc = s => String(s).replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
@@ -353,8 +366,8 @@ const won = x => { if (x==null) return '–'; if (x===0) return '0'; const s = x
   const r=Math.round(x), jo=Math.floor(r/10000), e=r%10000;         // 반올림 뒤 조·억으로 나눔('1조 10,000억' 방지)
   return s + (jo? (e? `${jo}조 ${e.toLocaleString('ko-KR')}억` : `${jo}조`) : `${e.toLocaleString('ko-KR')}억`); };
 const n0 = x => x==null? '–' : (x<0?'−':'') + Math.round(Math.abs(x)).toLocaleString('ko-KR');
-const pct = (x,d=0) => x==null? '–' : (x*100).toFixed(d)+'%';
-const save = () => { try { localStorage.setItem(LSKEY, JSON.stringify(cur)); } catch(e){} };
+const pct = (x,d=0) => { if(x==null) return '–'; const s=Math.abs(x*100).toFixed(d); return (x<0&&+s!==0?'−':'')+s+'%'; };   // 음수는 다른 숫자와 같은 '−'(U+2212)로
+const save = () => { try { localStorage.setItem(LSKEY, JSON.stringify(cur)); } catch(e){} syncHash(); };
 /* 업권 전환·머리글 */
 $('brandSub').textContent = `${SEG.label}사 ${D.meta.n_company}곳 · DART·금감원 공시 자동 수집·검증 · 개인 프로젝트`;
 $('segSw').innerHTML = (D.meta.segs||[]).map(g=>`<a href="${g.page}"${g.key===SEG.key?' aria-current="page"':''}>${g.label}</a>`).join('');
@@ -371,13 +384,14 @@ const norm = s => s.toLowerCase().replace(/\s/g,'');
 function match(t){ t = norm(t); if(!t) return C.slice(0,8);
   return C.filter(c => norm(c.name).includes(t) || c.alias.some(a => norm(a).includes(t) || t.includes(norm(a)))); }
 function showSugg(){ list = match(q.value); hi = list.length? 0 : -1;
-  sg.innerHTML = list.length ? list.map((c,i)=>{ const y=c.years['2025']||c.years['2024'];
-    const yl=c.years['2025']?'':' (2024)';
+  sg.innerHTML = list.length ? list.map((c,i)=>{ const ys=D.years.filter(k=>c.years[k]), ya=ys.filter(k=>ANNUAL.includes(k));
+    const yk=c.years[LASTY]? LASTY : (ya[ya.length-1]||ys[ys.length-1]), y=c.years[yk];   // 가장 최근 연간 값, 없으면 그 회사의 마지막 기간
+    const yl=yk===LASTY?'':` (${yk})`;
     return `<li role="option" id="o${i}" aria-selected="${i===hi}" data-n="${esc(c.name)}"><span>${esc(c.name)}</span><small class="num">${won(y.close)} · ${y.rank}위${yl}</small></li>`}).join('')
     : `<li aria-disabled="true"><span>찾는 회사가 없습니다</span><small>다른 이름으로 검색해 보세요</small></li>`;
   sg.hidden = false; combo.setAttribute('aria-expanded','true'); }
 function hideSugg(){ sg.hidden = true; combo.setAttribute('aria-expanded','false'); }
-function pick(name){ cur.co = name; const yrs = Object.keys(byName[name].years); if(!yrs.includes(cur.year)) cur.year = yrs.includes('2025')?'2025':yrs[yrs.length-1];
+function pick(name){ cur.co = name; const yrs = Object.keys(byName[name].years); if(!yrs.includes(cur.year)) cur.year = yrs.includes(LASTY)?LASTY:yrs[yrs.length-1];
   q.value=''; hideSugg(); q.blur(); if(cur.tab!=='co'){ setTab('co'); window.scrollTo({top:0}); } else { render(); save(); } }
 q.addEventListener('input', showSugg); q.addEventListener('focus', showSugg);
 q.addEventListener('keydown', e=>{
@@ -470,26 +484,29 @@ $('metricSel').addEventListener('click',e=>{const b=e.target.closest('button'); 
 $('yearSeg').addEventListener('click',e=>{const b=e.target.closest('button'); if(b&&!b.disabled){cur.year=b.dataset.y; render(); save();}});
 
 function render(){
-  if(cur.tab==='ov'){ $('coName').textContent='업계 한눈에'; $('coSub').textContent=`${SEG.label}사 ${D.meta.n_company}곳 · ${cur.year} · 공시 주석과 금감원 통계를 자동 수집·검증한 값`;
+  if(cur.tab==='ov'){ const nY=C.filter(c=>c.years[cur.year]).length;   // 그 기간에 자료가 있는 회사 수(반기는 반기보고서를 내는 회사만)
+    $('coName').textContent='업계 한눈에'; $('coSub').textContent=`${SEG.label}사 ${nY}곳${nY<D.meta.n_company?`(전체 ${D.meta.n_company}곳 중 이 기간 자료가 있는 회사)`:''} · ${cur.year} · 공시 주석과 금감원 통계를 자동 수집·검증한 값`;
     $('yearSeg').innerHTML=D.years.map(y=>`<button type="button" data-y="${y}" aria-pressed="${y===cur.year}">${y}</button>`).join('');
     renderOv(); document.title=`업계 한눈에 · ${SEG.label} · CSM 공시 탐색기`; return; }
   if(cur.tab==='qa'){ $('coName').textContent='검증 현황'; $('coSub').textContent=`${D.meta.n_company}개사 · 규칙 ${D.meta.n_rules||6}개 · 걸린 항목은 원문을 확인해 판단과 근거를 기록`;
     $('yearSeg').innerHTML=D.years.map(y=>`<button type="button" data-y="${y}" aria-pressed="${y===cur.year}">${y}</button>`).join('');
     renderQa(); return; }
-  const c=byName[cur.co], r=c.years[cur.year];
+  const c=byName[cur.co];
+  if(!c.years[cur.year]){ const ys=D.years.filter(k=>c.years[k]); cur.year = ys.includes(LASTY)?LASTY:ys[ys.length-1]; }   // 다른 화면에서 고른 기간이 이 회사에 없으면(예: 2023 자료가 없는 회사) 있는 기간으로
+  const r=c.years[cur.year];
   $('coName').textContent=c.name;
   $('coSub').innerHTML=`CSM 잔액 업계 <b class="num">${r.rank}위</b> / ${r.n}곳 · ${esc(cur.year)} · 자료: ${esc(r.source||'DART 주석')}`;
   $('yearSeg').innerHTML=D.years.map(y=>`<button type="button" data-y="${y}" aria-pressed="${y===cur.year}" ${c.years[y]?'':'disabled'}>${y}</button>`).join('');
   [...$('metricSel').children].forEach(b=>b.setAttribute('aria-pressed', b.dataset.m===cur.metric));
   const yc = c.checks.filter(k=>k.year===cur.year||(!cur.year.includes('상반기')&&k.year===cur.year.slice(0,4)));
-  const nOk=yc.filter(k=>k.status==='통과').length, nAll=yc.filter(k=>k.status!=='자료없음').length;
+  const nOk=yc.filter(k=>k.status==='통과').length, nAll=yc.filter(k=>k.status!=='자료없음').length, nNA=yc.length-nAll;
   const g=r.growth;
   $('kpis').innerHTML=[
     ['기말 CSM', won(r.close), g==null? '기초 CSM이 0(첫 판매 해)' : `<span class="${g>=0?'up':'down'}">${g>=0?'▲':'▼'} ${pct(Math.abs(g),1)}</span> 기초 대비`],
     ['신계약 CSM', won(r.new), r.open>0? `기초 CSM의 ${pct(r.new/r.open)}` : '—'],
     ['조정 추정치 변동', won(r.adjust), r.offset!=null? `신계약 대비 ${pct(r.offset)} · 업계 중앙 ${pct(D.meta.offset_median[cur.year])}`:'—'],
     ['전환일 이후 계약 비중', pct(r.post_share,1), '수정소급·공정가치법 외 계약의 CSM (회사에 따라 완전소급 계약 포함)'],
-    ['자동 검증', `${nOk} / ${nAll}`, nAll? (nOk===nAll? '모든 규칙 통과':'확인할 항목 있음') : '대상 규칙 없음']
+    ['자동 검증', `${nOk} / ${nAll}`, nAll? (nOk===nAll? (nNA? `대조한 규칙은 통과 · 자료 없음 ${nNA}건` : '모든 규칙 통과') : '확인할 항목 있음') : '대상 규칙 없음']   // 대조하지 못한 규칙(금감원 잔액 미게시 등)이 있으면 '모든 규칙 통과'라고 쓰지 않음
   ].map(([l,v,d])=>`<div class="kpi"><div class="l">${l}</div><div class="v num">${v}</div><div class="d">${d}</div></div>`).join('');
   $('summary').textContent=r.summary;
   const sg=r.summary_guard;
@@ -507,10 +524,11 @@ function render(){
   $('notesPanel').hidden = D.meta.has? !D.meta.has.notes : false;
   $('nlPanel').hidden = !NL;
   if(NL) renderMix(c);
+  renderFin(c);
   // 요인
   hbars($('fac'), r.assump? Object.entries(r.assump).map(([k,v])=>({k,v})) : [], {signed:true, empty:'이 기간의 요인별 분해는 공시되지 않았거나 합계가 맞지 않아 제외했습니다.'});
   // 미래 예상손해율(생보 분석 엑셀) · 보험금 예실차는 아래 별도 패널
-  const yrs=['2023','2024','2025'];
+  const lrY=[...new Set((c.lossratio||[]).map(l=>String(l.year)))].sort(), yrs=lrY.length? lrY : ANNUAL;   // 자료가 있는 연도(연도를 코드에 적지 않음)
   const lrBy=(cat,y)=>c.lossratio.find(l=>l.cat===cat&&String(l.year)===y);
   const row=(lab,f)=>`<tr><td>${lab}</td>${yrs.map(y=>`<td class="num">${f(y)}</td>`).join('')}</tr>`;
   const fmtp=v=>v==null?'–':v.toFixed(1)+'%';
@@ -565,20 +583,31 @@ const prevY=y=>isA(y)? String(+y-1) : null;
 const medOf=a=>{ const v=a.filter(x=>x!=null&&isFinite(x)).sort((p,q)=>p-q); if(!v.length) return null; const m=(v.length-1)/2; return (v[Math.floor(m)]+v[Math.ceil(m)])/2; };
 const chkOf=(c,y)=>c.checks.filter(k=>k.year===y||(isA(y)&&k.year===y.slice(0,4)));
 const OVC=[
-  {k:'close',n:'기말 CSM',sub:'잔액',get:(c,y)=>c.years[y]? c.years[y].close : null,fmt:v=>won(v),bar:true,dir:0},
+  {k:'close',n:'기말 CSM',sub:'잔액',get:(c,y)=>c.years[y]? c.years[y].close : null,fmt:v=>won(v),bar:true,dir:0,v:'both'},
+  // '손익·자본' 보기(v:'fin') — 금감원 FISIS 별도 기준, 손익은 그해 1월부터의 누계
+  {k:'net',n:'당기순이익',sub:'별도 · 누계',get:(c,y)=>FV(c,y,'net'),fmt:v=>won(v),bar:true,dir:0,v:'fin'},
+  {k:'ins_pl',n:'보험손익',sub:'누계',get:(c,y)=>FV(c,y,'ins_pl'),fmt:v=>won(v),bar:true,dir:0,v:'fin'},
+  {k:'inv_pl',n:'투자손익',sub:'누계',get:(c,y)=>FV(c,y,'inv_pl'),fmt:v=>won(v),bar:true,dir:0,v:'fin'},
+  {k:'equity',n:'자기자본',sub:'자본총계',get:(c,y)=>FV(c,y,'equity'),fmt:v=>won(v),bar:true,dir:0,v:'fin'},
+  {k:'roe',n:'ROE',sub:'순이익 ÷ 평균 자본',get:(c,y)=>FV(c,y,'roe'),fmt:v=>pct(v,1),dir:1,v:'fin'},
+  {k:'csm_eq',n:'CSM ÷ 자기자본',sub:'배',get:(c,y)=>FV(c,y,'csm_eq'),fmt:v=>v.toFixed(2)+'배',dir:0,v:'fin'},
+  {k:'rel_ins',n:'CSM 상각 ÷ 보험손익',sub:'보험손익 100억 초과',get:(c,y)=>FV(c,y,'rel_ins'),fmt:v=>pct(v),dir:0,v:'fin'},
   {k:'new',n:'신계약 CSM',sub:'그해 누계',get:(c,y)=>c.years[y]? c.years[y].new : null,fmt:v=>won(v),bar:true,dir:0},
   {k:'new_g',n:'신계약 증감',sub:'전년 대비',get:(c,y)=>{ const a=c.years[y], b=c.years[prevY(y)]; return a&&b&&b.new>0? a.new/b.new-1 : null; },fmt:v=>sgn(v*100)+'%',dir:1},
   {k:'offset',n:'조정 ÷ 신계약',sub:'낮을수록 좋음',get:(c,y)=>c.years[y]? c.years[y].offset : null,fmt:v=>pct(v),dir:-1},
   {k:'release_rate',n:'상각률',sub:'이익으로 풀린 비율',get:(c,y)=>c.years[y]? c.years[y].release_rate : null,fmt:v=>pct(v,1),dir:0},
   {k:'ae',n:'보험금 예실차',sub:'%p · 0 기준',get:(c,y)=>aeOf(c,y),fmt:aef,dir:1,zero:true},
-  {k:'kics',n:'K-ICS',sub:'지급여력비율',get:(c,y)=>FV(c,y,'kics'),fmt:v=>Math.round(v)+'%',dir:1},
+  {k:'kics',n:'K-ICS',sub:'지급여력비율',get:(c,y)=>FV(c,y,'kics'),fmt:v=>Math.round(v)+'%',dir:1,v:'both'},
   ...(NL? [{k:'gmm_ratio',n:'장기 비용률',sub:'비용 ÷ 보험수익',get:(c,y)=>FV(c,y,'gmm_ratio'),fmt:v=>pct(v,1),dir:-1},
            {k:'paa_ratio',n:'자동차·일반 비용률',sub:'100% 넘으면 적자',get:(c,y)=>FV(c,y,'paa_ratio'),fmt:v=>pct(v,1),dir:-1}]
        : [{k:'p25',n:'25회차 유지율',sub:'FISIS',get:(c,y)=>FV(c,y,'p25'),fmt:v=>v.toFixed(1)+'%',dir:1}]),
   {k:'chk',n:'자동 검증',sub:'걸린 항목',get:(c,y)=>{ const k=chkOf(c,y); return k.length? k.filter(x=>x.status==='불일치'||x.status==='주의').length : null; },fmt:v=>v===0?'✓':'! '+v,dir:0,chk:true}];
 function renderOv(){
   const y=cur.year, R=C.filter(c=>c.years[y]), py=prevY(y), big=R.filter(c=>c.years[y].close>=MEDMIN);
-  const cols=OVC.filter(col=>col.chk||R.some(c=>col.get(c,y)!=null));          // 그 기간에 값이 하나도 없는 지표(반기의 예실차·전년 대비 등)는 열을 숨김
+  const view=HASFIN&&cur.ovView==='fin'? 'fin' : 'csm';                        // 보기: CSM 지표 | 손익·자본
+  $('ovView').hidden=!HASFIN;
+  $('ovView').innerHTML=[['csm','CSM 지표'],['fin','손익·자본']].map(([k,n])=>`<button type="button" data-v="${k}" aria-pressed="${k===view}">${n}</button>`).join('');
+  const cols=OVC.filter(col=>(col.v==='both'||(col.v||'csm')===view)&&(col.chk||R.some(c=>col.get(c,y)!=null)));   // 그 기간에 값이 하나도 없는 지표(반기의 예실차·전년 대비·ROE 등)는 열을 숨김
   // 색 기준: 그해 CSM 100억 원 이상 회사의 중앙값(예실차는 0)과 강건 편차(MAD)
   const sc={}; cols.filter(col=>col.dir).forEach(col=>{ const v=big.map(c=>col.get(c,y)).filter(v=>v!=null); if(v.length<4) return;
     const m=medOf(v), mad=medOf(v.map(x=>Math.abs(x-m)))*1.4826||1e-9; sc[col.k]={m,c:col.zero?0:m,s:mad}; });
@@ -599,23 +628,44 @@ function renderOv(){
           const L=rnk[col.k], r=L.indexOf(v)+1, t=sc[col.k];
           const tip=`${c.name} · ${col.n} ${col.fmt(v)} · ${r? `${r}위/${L.length}곳` : '순위 제외(CSM 100억 원 미만)'}${t?` · 업계 중앙값 ${col.fmt(t.m)}`:''}`;
           return `<td class="num" style="${tint(col,v)}" title="${esc(tip)}">${col.fmt(v)}${col.bar&&v>0?`<span class="b" style="width:calc((100% - 16px)*${(v/mx[col.k]).toFixed(3)})"></span>`:''}</td>`; }).join('')+'</tr>'; }).join('')+'</tbody>';
-  $('ovLg').innerHTML=`<span><i class="sw" style="background:color-mix(in srgb, var(--pos) 30%, transparent)"></i>업계 중앙값보다 유리</span><span><i class="sw" style="background:color-mix(in srgb, var(--neg) 30%, transparent)"></i>불리</span><span>진할수록 차이가 큼 · 기준은 그해 CSM 100억 원 이상 회사(예실차는 0 기준) · 막대 = 금액 크기 · ${isA(y)?'':'반기는 그해 1월부터의 누계 · '}칸에 마우스를 올리면 순위</span>`;
+  $('ovLg').innerHTML=`<span><i class="sw" style="background:color-mix(in srgb, var(--pos) 30%, transparent)"></i>업계 중앙값보다 유리</span><span><i class="sw" style="background:color-mix(in srgb, var(--neg) 30%, transparent)"></i>불리</span><span>진할수록 차이가 큼 · 기준은 그해 CSM 100억 원 이상 회사(예실차는 0 기준) · 막대 = 금액 크기 · ${isA(y)?'':'반기는 그해 1월부터의 누계 · '}${view==='fin'?'손익·자본은 금감원 FISIS 통계(별도) · ':''}칸에 마우스를 올리면 순위</span>`;
   // 합계 타일
   const sum=(L,k,yy)=>L.reduce((a,c)=>a+(c.years[yy][k]||0),0);
   const both=py? R.filter(c=>c.years[py]) : [];
   const yoy=k=>{ if(!both.length) return null; const a=sum(both,k,y), b=sum(both,k,py); return b>0? a/b-1 : null; };
   const yoyTxt=k=>{ const g=yoy(k); return g==null? (isA(y)?'전년 자료 없음':'반기 누계') : `전년 대비 ${sgn(g*100)}%${both.length<R.length?` (두 해 모두 있는 ${both.length}곳)`:''}`; };
   const sNew=sum(R,'new',y), sAdj=sum(R,'adjust',y), M=(D.meta.ae_median||{})[y];
-  const K=R.flatMap(c=>chkOf(c,y)), kf=K.filter(x=>x.status==='불일치'||x.status==='주의');
+  const K=R.flatMap(c=>chkOf(c,y)), kf=K.filter(x=>x.status==='불일치'||x.status==='주의'), kNA=K.filter(x=>x.status==='자료없음').length;
+  // 반기의 기말 잔액은 '누계'가 아님 → 같은 회사들의 기초(=전년 말) 합계와 비교
+  const ytdTxt=()=>{ const o=sum(R,'open',y); return o>0? `전년 말 대비 ${sgn((sum(R,'close',y)/o-1)*100)}% (같은 ${R.length}곳)` : '반기 말 잔액'; };
   $('ovTiles').innerHTML=[
-    ['기말 CSM 합계', won(sum(R,'close',y)), yoyTxt('close')],
+    ['기말 CSM 합계', won(sum(R,'close',y)), isA(y)? yoyTxt('close') : ytdTxt()],
     ['신계약 CSM 합계', won(sNew), yoyTxt('new')],
     ['조정 추정치 변동 합계', won(sAdj), sNew>0? `신계약 합계의 ${pct(Math.abs(sAdj)/sNew)}만큼 ${sAdj<0?'깎음':'더함'}` : '—'],
     ['보험금 예실차 중앙값', M? sgn(M.median)+'%p' : '–', M? `${M.n}곳 중 ${M.n_neg}곳 음수(보험금 초과)` : '연간 보고서에만 공시'],
-    ['자동 검증', `${K.filter(x=>x.status==='통과').length} / ${K.filter(x=>x.status!=='자료없음').length}`, `걸린 항목 ${kf.length}건 · 검토 기록 ${kf.filter(x=>x.decision).length}건`]
+    ['자동 검증', `${K.filter(x=>x.status==='통과').length} / ${K.filter(x=>x.status!=='자료없음').length}`, `걸린 항목 ${kf.length}건 · 검토 기록 ${kf.filter(x=>x.decision).length}건${kNA?` · 자료 없음 ${kNA}건`:''}`]
   ].map(([l,v,d])=>`<div><div class="l">${l}</div><div class="v num">${v}</div><div class="d">${d}</div></div>`).join('');
   // 눈에 띄는 점(모두 위 표·타일과 같은 값에서)
   const H=[], nm=c=>`<b>${esc(c.name)}</b>`;
+  if(view==='fin'){   // 손익·자본 보기: 합계 타일과 눈에 띄는 점을 금감원 손익 통계로
+    const has=k=>R.filter(c=>FV(c,y,k)!=null), fsum=(L,k,yy)=>L.reduce((a,c)=>a+(FV(c,yy,k)||0),0), nHave=has('net').length;
+    const yoyF=k=>{ if(!py) return '반기 누계'; const B=R.filter(c=>FV(c,y,k)!=null&&FV(c,py,k)!=null), b=fsum(B,k,py);
+      return B.length&&b>0? `전년 대비 ${sgn((fsum(B,k,y)/b-1)*100)}%${B.length<R.length?` (두 해 모두 있는 ${B.length}곳)`:''}` : '전년 자료 없음'; };
+    const medF=k=>medOf(big.map(c=>FV(c,y,k))), mRoe=medF('roe'), mCe=medF('csm_eq'), mRel=medF('rel_ins');
+    $('ovTiles').innerHTML=[
+      ['당기순이익 합계', won(fsum(R,'net',y)), yoyF('net')+(nHave<R.length&&!yoyF('net').includes('곳')?` · 통계가 있는 ${nHave}곳`:'')],
+      ['보험손익 합계', won(fsum(R,'ins_pl',y)), yoyF('ins_pl')],
+      ['투자손익 합계', won(fsum(R,'inv_pl',y)), yoyF('inv_pl')],
+      ['ROE 중앙값', mRoe==null? '–' : pct(mRoe,1), mRoe==null? (isA(y)?'전년 말 자본이 통계에 없는 해':'연간에만 계산') : '순이익 ÷ 평균 자기자본'],
+      ['CSM ÷ 자기자본 중앙값', mCe==null? '–' : mCe.toFixed(2)+'배', '아직 이익으로 인식하지 않은 CSM의 크기']
+    ].map(([l,v,d])=>`<div><div class="l">${l}</div><div class="v num">${v}</div><div class="d">${d}</div></div>`).join('');
+    const byNet=has('net').sort((a,b)=>FV(b,y,'net')-FV(a,y,'net')), loss=byNet.filter(c=>FV(c,y,'net')<0);
+    if(byNet.length>=2) H.push(`당기순이익은 ${nm(byNet[0])}${josa(byNet[0].name,'이','가')} ${won(FV(byNet[0],y,'net'))} 원으로 1위, ${esc(byNet[1].name)}${josa(byNet[1].name,'이','가')} ${won(FV(byNet[1],y,'net'))} 원으로 2위입니다${isA(y)?'':' (반기 누계)'}.`+
+      (loss.length? ` 순손실인 곳은 ${loss.length}곳(${loss.map(c=>esc(c.name)).join(', ')})입니다.` : ''));
+    const insNeg=has('ins_pl').filter(c=>FV(c,y,'ins_pl')<0), invBig=R.filter(c=>FV(c,y,'ins_pl')!=null&&FV(c,y,'inv_pl')!=null&&FV(c,y,'inv_pl')>FV(c,y,'ins_pl'));
+    if(has('ins_pl').length) H.push(`보험손익이 적자인 곳은 ${insNeg.length}곳${insNeg.length?`(${insNeg.map(c=>esc(c.name)).join(', ')})`:''}이고, 투자손익이 보험손익보다 큰 곳은 ${invBig.length}곳입니다.`);
+    if(mRel!=null) H.push(`CSM 상각 ÷ 보험손익의 업계 중앙값은 ${pct(mRel)}입니다. 100%를 넘으면 그해 CSM 상각액보다 보험손익이 작다는 뜻입니다(위험조정 해제·예실차·손실부담계약·기타사업비용 등 나머지 항목의 합이 음수).`);
+  } else {
   const byNew=R.filter(c=>c.years[y].new!=null).sort((a,b)=>b.years[y].new-a.years[y].new);
   if(byNew.length>=2){ const g=yoy('new');
     H.push(`신계약 CSM은 ${nm(byNew[0])}${josa(byNew[0].name,'이','가')} ${won(byNew[0].years[y].new)} 원으로 1위, ${esc(byNew[1].name)}${josa(byNew[1].name,'이','가')} ${won(byNew[1].years[y].new)} 원으로 2위입니다`+(g!=null? `. 업계 합계는 전년보다 ${pct(Math.abs(g),1)} ${g>=0?'늘었':'줄었'}습니다${both.length<R.length?`(두 해 모두 있는 ${both.length}곳 기준)`:''}.` : (isA(y)?'.':' (반기 누계).'))); }
@@ -626,12 +676,14 @@ function renderOv(){
   if(M){ const M0=(D.meta.ae_median||{})[py];
     H.push(`보험금 예실차는 CSM 100억 원 이상 ${M.n}곳 중 <b>${M.n_neg}곳이 음수</b>(실제 보험금이 예상보다 많음)였고 중앙값은 ${sgn(M.median)}%p입니다`+
       (M0? `. 전년(${M0.n}곳 중 ${M0.n_neg}곳 음수, 중앙값 ${sgn(M0.median)}%p)보다 ${M.median<M0.median?'나빠졌':'나아졌'}습니다.` : '.')); }
+  }
   const me=byName[cur.co];
   if(me&&me.years[y]){ const rk=k=>{ const col=OVC.find(o=>o.k===k), v=col.get(me,y); if(v==null) return null; const L=rnk[k]||[], r=L.indexOf(v)+1; return `${col.n} ${col.fmt(v)}${r?`(${r}위/${L.length}곳)`:''}`; };
-    const parts=['close','new','offset','ae'].map(rk).filter(Boolean);
+    const parts=(view==='fin'? ['net','ins_pl','roe','csm_eq'] : ['close','new','offset','ae']).map(rk).filter(Boolean);
     if(parts.length) H.push(`선택한 회사 ${nm(me)}: ${parts.join(' · ')}. 회사명을 누르면 상세 화면으로 갑니다.`); }
   $('ovHi').innerHTML=H.map(t=>`<li>${t}</li>`).join('')||'<li class="empty">이 기간에 계산할 자료가 부족합니다.</li>';
 }
+$('ovView').addEventListener('click',e=>{ const b=e.target.closest('button[data-v]'); if(b&&b.dataset.v!==cur.ovView){ cur.ovView=b.dataset.v; render(); save(); } });
 $('ovTbl').addEventListener('click',e=>{ const b=e.target.closest('button.co'); if(b){ pick(b.dataset.n); return; }
   const h=e.target.closest('th button[data-k]'); if(h){ const k=h.dataset.k, col=OVC.find(o=>o.k===k);
     const first=(col&&col.dir<0)? 1 : -1;                    // 처음 누르면 유리한 쪽부터(비용률·조정 비율은 낮은 순)
@@ -674,12 +726,12 @@ function renderCap(c, r){
   $('schedNote').innerHTML=notes.join('<br>');
   const J=D.schedule_eval;
   $('judgeN').textContent=`${J? J.n_company : D.meta.n_company}개사 원문으로 검증한 결과`;
-  if(J){ const p1=v=>(v*100).toFixed(1)+'%p', p0=v=>Math.round(v*100)+'%';
+  if(J){ const p1=v=>(v*100).toFixed(1)+'%p', p0=v=>Math.round(v*100)+'%', ya=J.year_a||'2024', yb=J.year_b||'2025';   // 비교한 두 연말(파이프라인이 자료에서 고름)
     $('judgeList').innerHTML=[
-      `<b>안정적인가 — 예.</b> ${NL? '같은 형식으로 2024·2025년 말 예정표를 모두 낸' : '같은 기준(2024년 이후 연차별 공시)으로 낸'} ${J.n_stable}개사의 2024→2025 변화는 '1년 이내 비중' 중앙값 ${p1(J.d_s1_median)}, '10년 초과 비중' ${p1(J.d_s10_median)}에 그쳤습니다. 해마다 출렁이는 값이 아니라 상품 구성에서 나오는 회사의 체질입니다.`,
-      `<b>회사를 구별하나 — 예.</b> 2025년 말 1년 이내 비중은 ${esc(J.s1_min_co)} ${p0(J.s1_range[0])}부터 ${esc(J.s1_max_co)} ${p0(J.s1_range[1])}까지, 10년 넘어 인식될 비중은 ${p0(J.s10_range[0])}~${p0(J.s10_range[1])}로 벌어집니다(${J.n_2025}개사).`,
-      J.rank_corr>=0.5? `<b>미래를 가리키나 — 순위는 예.</b> 2024년 말 '1년 이내 비중'이 높은 회사일수록 2025년 실제 상각률도 높았습니다(순위 상관 ${J.rank_corr.toFixed(2)}, ${J.n_rank}개사).`
-        : `<b>미래를 가리키나 — ${J.rank_corr>=0.3?'약하게만':'아니요'}.</b> 2024년 말 '1년 이내 비중'과 2025년 실제 상각률의 순위 상관이 ${J.rank_corr.toFixed(2)}(${J.n_rank}개사)라, 회사 순위를 가늠하는 참고 정도로만 봐야 합니다.`,
+      `<b>안정적인가 — 예.</b> ${NL? `같은 형식으로 ${ya}·${yb}년 말 예정표를 모두 낸` : '같은 기준(2024년 이후 연차별 공시)으로 낸'} ${J.n_stable}개사의 ${ya}→${yb} 변화는 '1년 이내 비중' 중앙값 ${p1(J.d_s1_median)}, '10년 초과 비중' ${p1(J.d_s10_median)}에 그쳤습니다. 해마다 출렁이는 값이 아니라 상품 구성에서 나오는 회사의 체질입니다.`,
+      `<b>회사를 구별하나 — 예.</b> ${yb}년 말 1년 이내 비중은 ${esc(J.s1_min_co)} ${p0(J.s1_range[0])}부터 ${esc(J.s1_max_co)} ${p0(J.s1_range[1])}까지, 10년 넘어 인식될 비중은 ${p0(J.s10_range[0])}~${p0(J.s10_range[1])}로 벌어집니다(${J.n_2025}개사).`,
+      J.rank_corr>=0.5? `<b>미래를 가리키나 — 순위는 예.</b> ${ya}년 말 '1년 이내 비중'이 높은 회사일수록 ${yb}년 실제 상각률도 높았습니다(순위 상관 ${J.rank_corr.toFixed(2)}, ${J.n_rank}개사).`
+        : `<b>미래를 가리키나 — ${J.rank_corr>=0.3?'약하게만':'아니요'}.</b> ${ya}년 말 '1년 이내 비중'과 ${yb}년 실제 상각률의 순위 상관이 ${J.rank_corr.toFixed(2)}(${J.n_rank}개사)라, 회사 순위를 가늠하는 참고 정도로만 봐야 합니다.`,
       `<b>이익 금액 예측으로 쓸 수 있나 — 아니요.</b> 다음 해 실제 상각은 예정된 '1년 이내' 금액의 중앙값 ${Object.entries(J.bt_median).map(([k,v])=>`${v.toFixed(2)}배(${esc(k)} 예정${J.bt_range&&J.bt_range[k]?`, 회사별 ${J.bt_range[k][0].toFixed(2)}~${J.bt_range[k][1].toFixed(2)}배`:''})`).join(', ')}였습니다. 예정표는 그 시점 잔액만 대상이라 다음 해 신계약·이자부리·가정 변경이 빠지기 때문입니다.`,
       J.restated_2023.length? `<b>주의할 점 — 기준 변경.</b> ${J.restated_2023.map(esc).join(', ')}는 2023년 말 예정표를 2024년 보고서에서 다른 값으로 다시 공시했습니다(연차별 공시로 바뀐 해). 2023년과 2024년 이후 값을 바로 이어 비교하면 안 됩니다.` : '',
       `<b>그래서</b> 수준(금액)보다 <b>모양</b>을 봅니다: 이익이 얼마나 오래, 고르게 나오는가(이익의 지속성)를 회사끼리 비교하는 지표로 씁니다.`
@@ -709,6 +761,24 @@ function renderCap(c, r){
 
 /* ---------- 손보: 사업 구성과 보험손익 ---------- */
 const MIXK=[['prem_long','장기'],['prem_auto','자동차'],['prem_gen','일반']], MIXOP=[1,.62,.32];
+/* 손익과 자본(금감원 FISIS 손익·재무상태표 통계) — 통계가 없는 회사·업권은 패널을 숨김 */
+function renderFin(c){
+  const F=c.fisis||{}, ys=D.years.filter(y=>F[y]&&F[y].net!=null);
+  $('finPanel').hidden=!ys.length; if(!ys.length) return;
+  const amt=v=>v<0? `<span class="down">${won(v)}</span>` : won(v), cell=(k,fmt)=>f=>f[k]==null? '–' : fmt(f[k]), sm=t=>` <small style="color:var(--muted)">${t}</small>`;
+  const rows=[['보험손익',cell('ins_pl',amt)],['투자손익',cell('inv_pl',amt)],['영업이익'+sm('보험손익 + 투자손익'),cell('op_pl',amt)],['당기순이익',cell('net',amt)],
+    ['자본총계',cell('equity',won)],['ROE'+sm('순이익 ÷ 평균 자기자본 · 연간'),cell('roe',v=>pct(v,1))],
+    ['CSM ÷ 자기자본'+sm('기말 CSM ÷ 자본총계'),cell('csm_eq',v=>v.toFixed(2)+'배')],['CSM 상각 ÷ 보험손익'+sm('보험손익 100억 원 초과일 때'),cell('rel_ins',v=>pct(v))]];
+  $('finTbl').innerHTML=`<table><thead><tr><th>항목 ${sm('억 원')}</th>${ys.map(y=>`<th>${esc(y.replace(' 상반기',' 상'))}</th>`).join('')}</tr></thead><tbody>`+
+    rows.map(([lab,fn])=>`<tr><td>${lab}</td>${ys.map(y=>`<td class="num">${fn(F[y])}</td>`).join('')}</tr>`).join('')+'</tbody></table>';
+  const yy=F[cur.year]&&F[cur.year].net!=null? cur.year : ys[ys.length-1], f=F[yy];
+  const med=k=>medOf(C.filter(o=>o.years[yy]&&o.years[yy].close>=MEDMIN).map(o=>FV(o,yy,k)));
+  const cmp=(k,lab,fmt)=>f[k]==null? '' : `${lab} ${fmt(f[k])}(업계 중앙 ${med(k)==null?'–':fmt(med(k))})`;
+  $('finNote').innerHTML=`<b style="color:var(--ink)">${esc(yy)}</b> `+[cmp('roe','ROE',v=>pct(v,1)),cmp('csm_eq','CSM ÷ 자기자본',v=>v.toFixed(2)+'배'),cmp('rel_ins','CSM 상각 ÷ 보험손익',v=>pct(v))].filter(Boolean).join(' · ')+
+    `<br><b style="color:var(--ink)">읽는 법</b> 보험손익은 보험 영업에서 난 손익(CSM 상각·위험조정 해제·예실차 등), 투자손익은 자산운용 손익에서 보험금융비용 등을 뺀 값입니다. `+
+    `CSM은 부채에 들어 있어 자본에 포함되지 않으므로, CSM ÷ 자기자본은 아직 이익으로 인식하지 않은 CSM이 자본의 몇 배인지 보여 줍니다. 반기 값은 반기 누계라 연간과 바로 비교할 수 없습니다. 업계 중앙값은 CSM 100억 원 이상 회사 기준.`;
+}
+
 function renderMix(c){
   const F=c.fisis||{}; const ys=D.years.filter(y=>F[y]&&MIXK.some(([k])=>F[y][k]!=null));
   const host=$('mixChart'); host.innerHTML='';
@@ -806,8 +876,18 @@ function setTab(t){ if(!['ov','co','qa'].includes(t)) t='ov'; cur.tab=t;
 $('tabOv').addEventListener('click',()=>setTab('ov')); $('tabCo').addEventListener('click',()=>setTab('co')); $('tabQa').addEventListener('click',()=>setTab('qa'));
 
 $('foot').innerHTML=`공시자료 기반 개인 분석 프로젝트이며 각 보험회사의 공식 자료가 아닙니다. 자료: 금융감독원 DART 사업·감사보고서 주석(별도), FISIS Open API. 단위 억 원, 반기·분기는 그해 1월부터의 누적 수치. 공시 보고서 ${D.meta.n_reports}건 · 검증 ${D.meta.n_checks}건 · 데이터 기준일 ${D.meta.built}. 만든 사람: 정민석`;
-const HT={'#ov':'ov','#co':'co','#qa':'qa'}; if(HT[location.hash]) cur.tab=HT[location.hash];   // 링크로 화면 지정(#ov 업계 한눈에 · #co 회사 조회 · #qa 검증 현황)
+/* 주소(#)에 화면·회사·기간을 남김 → 보고 있는 화면을 링크로 공유: #ov/2025 · #co/신한라이프/2025 · #qa (예전 #ov·#co·#qa도 그대로 작동) */
+function hashOf(){ return '#'+(cur.tab==='co'? ['co',cur.co,cur.year] : cur.tab==='ov'? ['ov',cur.year].concat(HASFIN&&cur.ovView==='fin'? ['fin'] : []) : ['qa']).map(encodeURIComponent).join('/'); }   // 손익·자본 보기는 #ov/2025/fin
+function syncHash(){ try { const h=hashOf(); if(location.hash!==h) history.replaceState(null,'',h); } catch(e){} }
+function fromHash(){ let p; try { p=decodeURIComponent(location.hash.slice(1)).split('/'); } catch(e){ return false; }
+  if(!['ov','co','qa'].includes(p[0])) return false;
+  cur.tab=p[0];
+  if(p[0]==='co'){ if(byName[p[1]]) cur.co=p[1]; if(p[2]&&byName[cur.co].years[p[2]]) cur.year=p[2]; }
+  else if(p[0]==='ov'){ if(D.years.includes(p[1])) cur.year=p[1]; cur.ovView = p[2]==='fin'? 'fin' : 'csm'; }
+  return true; }
+fromHash();
 setTab(cur.tab||'ov');
+window.addEventListener('hashchange',()=>{ if(location.hash!==hashOf()&&fromHash()) setTab(cur.tab); });
 const rerender=()=>render();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',rerender);
 let rt; window.addEventListener('resize',()=>{clearTimeout(rt); rt=setTimeout(rerender,150);});

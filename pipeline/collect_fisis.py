@@ -2,6 +2,7 @@
 FISIS(금융통계정보시스템) 오픈API 수집: 보험사 통계 중 CSM 해석에 쓸 지표만 (업권은 seg.py)
 - 손보(CSM_SEGMENT=nonlife): SI021 자본적정성·SI025 유지율·SI114 경영효율·SI137 주요손익·SI151 손익원천·SI152 책임준비금 등
 - 생보 SH021 지급여력(RBC/K-ICS)  · SH025 유지율(13·25회차 등)  · SH160 신계약  · SH166 수입보험료
+       SH155 손익발생원천별 실적 · SH151 재무상태표(부채·자본) · SH156 책임준비금(보험계약마진 = 금감원 CSM 잔액)
 - 키: 환경변수 FISIS_API_KEY (GitHub Secrets) — 코드에 없음
 - 결과: raw/fisis_stats.csv  (co, list_no, list_nm, term, base_month, account_cd, account_nm, column, value)
         raw/fisis_companies.csv (FISIS 회사코드 ↔ 분석 대상 22개사 대응표, 확인용)
@@ -17,7 +18,10 @@ from collect_dart import note, B
 import seg
 
 API = 'https://fisis.fss.or.kr/openapi'
-LISTS = {'SH021': '지급여력', 'SH025': '유지율', 'SH160': '신계약', 'SH166': '수입보험료'}
+LISTS = {'SH021': '지급여력', 'SH025': '유지율', 'SH160': '신계약', 'SH166': '수입보험료',
+         # 손익·자본 지표와 금감원 CSM 잔액(2026-11-30 추가). 계정 코드는 손보 통계표와 같음(FISIS 통계표 조회 화면에서 확인):
+         # SH155 A 보험손익·B 투자손익·C 영업이익·G 당기순이익 / SH151 F 자본총계 / SH156 A113 보험계약마진
+         'SH155': '손익발생원천별 실적', 'SH151': '재무상태표(부채·자본)', 'SH156': '책임준비금'}
 PART = 'H'                                              # FISIS 업권 코드: H 생명보험, I 손해보험
 if seg.SEG == 'nonlife':
     PART = 'I'

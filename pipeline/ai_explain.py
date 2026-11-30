@@ -13,7 +13,7 @@ API 키는 코드에 쓰지 않음 → 환경변수 ANTHROPIC_API_KEY로만 읽�
 """
 import csv, hashlib, json, os, re, sys, time, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(__file__))
-from guard import verify, facts_from
+from guard import verify, facts_from, rank_claims, move_order, MOVE_KO
 
 import seg
 D = seg.DATA
@@ -24,13 +24,18 @@ SYSTEM = """당신은 보험사 계리 결산 담당자를 돕는 분석 보조�
 규칙:
 - 숫자는 [자료]의 '표기' 값을 글자 그대로 옮겨 쓰세요. 직접 반올림하거나 단위를 바꾸지 마세요.
 - 비율·차이·합계 등 새 숫자를 계산하지 마세요. [자료]에 없는 비율은 쓰지 마세요.
-- 제목, 마크다운(#, **), 목록 없이 3~4문장의 한국어 존댓말 평문으로 쓰세요. 가장 크게 움직인 항목부터 설명하세요.
+- 제목, 마크다운(#, **), 목록 없이 3~4문장의 한국어 존댓말 평문으로 쓰세요. [자료]의 '변동 크기 순서'에 적힌 순서대로 설명하세요.
+- '가장 큰', '가장 크게' 같은 순위 표현은 '변동 크기 순서'의 첫 항목에만 쓰세요.
+- 음수 표기(−) 바로 뒤에 '감소'·'줄었습니다'를 겹쳐 쓰지 마세요. '조정 추정치 변동은 −1,122억 원이었습니다'처럼 표기 값만 쓰세요.
 - 공시에 나온 항목명과 증감 방향만 서술하세요. '손실', '때문', '~로 보입니다' 같은 원인 추정 표현은 쓰지 말고, 원인을 알 수 없으면 '공시만으로는 확인되지 않습니다'라고 쓰세요.
 - 가정 변경은 실제 경험과 전망을 반영한 조정으로 서술하고, 보수적·낙관적·부정확 같은 평가어와 회사에 대한 권고는 쓰지 마세요."""
-PROMPT_VER = 'v2'   # v1(2026-10-14 첫 실행): 숫자를 억 원 소수로만 줘서 AI가 조·억 환산·반올림을 하다 틀림 → v2: 표기용 숫자 제공
+PROMPT_VER = 'v3'   # v1(2026-10-14 첫 실행): 숫자를 억 원 소수로만 줘서 AI가 조·억 환산·반올림을 하다 틀림 → v2: 표기용 숫자 제공
+                    # v3(2026-11-30): 숫자는 맞지만 순위가 틀린 문장("가장 큰 변동은 조정 추정치 변동")이 통과 → 변동 크기 순서 제공 + 순위 표현 가드레일
 
 # 표현 가드레일: 계리 표현 원칙에 어긋나는 말(원인 추정·평가어)과 마크다운을 잡음 ('손실요소'는 공시 용어라 허용)
-STYLE = re.compile(r'손실(?!요소)|때문|로 보입니다|것으로 보|보수적|낙관적|부정확|^\s*#|\*\*', re.M)
+# 마지막 항: '−1,122억 원 감소'처럼 음수 표기에 '감소·줄…'을 겹쳐 쓴 말(글자대로 읽으면 증가가 됨)
+STYLE = re.compile(r'손실(?!요소)|때문|로 보입니다|것으로 보|보수적|낙관적|부정확|^\s*#|\*\*'
+                   r'|[−\-]\s?\d[\d,.]*(?:조(?:\s?\d[\d,]*억)?|억)\s?원?(?:이|가|을|만큼)?\s?(?:감소|줄)', re.M)
 
 
 def won(x):
@@ -61,19 +66,23 @@ def build_facts_text(name, year, rec, ae=None):
         lines.append(item('그중 수정소급·공정가치법 외 계약(주로 IFRS17 전환일 이후 인식 계약)의 조정', rec['adjust_post']))
     if rec.get('assump'):
         lines.append('조정 추정치 변동의 요인별 금액: ' + ', '.join(f'{k} {won(v)}' for k, v in rec['assump'].items()))
+    lines.append('변동 크기 순서(절댓값이 큰 순): ' + ' > '.join(f'{MOVE_KO[k]} {won(v)}' for k, v in move_order(rec)))
     return '\n'.join(lines)
 
 
-def check(text, allowed):
-    """숫자 가드레일 + 표현 가드레일"""
+def check(text, allowed, rec=None):
+    """숫자 가드레일 + 표현 가드레일 + 순위 표현 가드레일(rec을 주면 '가장 큰 …'이 원표 순서와 맞는지)"""
     g = verify(text, allowed)
     g['style'] = sorted(set(m.group(0).strip() for m in STYLE.finditer(text)))
-    g['ok'] = g['ok'] and not g['style']
+    g['rank'] = rank_claims(text, rec) if rec else []
+    g['ok'] = g['ok'] and not g['style'] and not g['rank']
     return g
 
 
 def feedback(g):
     out = []
+    if g.get('rank'):
+        out.append(f"다음 순위 표현이 [자료]의 '변동 크기 순서'와 맞지 않습니다: {'; '.join(g['rank'])}. 순위 표현은 그 순서의 첫 항목에만 쓰세요.")
     if g['mismatches']:
         out.append(f"다음 숫자가 [자료]와 맞지 않습니다: {', '.join(g['mismatches'])}. [자료]의 표기 값만 그대로 쓰세요.")
     if g['style']:
@@ -114,16 +123,16 @@ def main():
                 stats['skipped'] += 1; continue
             msgs = [{'role': 'user', 'content': f'[자료]\n{facts}\n\n위 자료로 CSM 변동 원인을 설명해 주세요.'}]
             try:
-                text = call(msgs, key); g = check(text, allowed); attempts = 1
+                text = call(msgs, key); g = check(text, allowed, rec); attempts = 1
                 first = g
-                if not g['ok']:                                  # 틀린 숫자·표현을 알려주고 한 번 더
+                if not g['ok']:                                  # 틀린 숫자·표현·순위를 알려주고 한 번 더
                     msgs += [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': feedback(g)}]
-                    text = call(msgs, key); g = check(text, allowed); attempts = 2
+                    text = call(msgs, key); g = check(text, allowed, rec); attempts = 2
                 status = 'ok' if g['ok'] and attempts == 1 else ('fixed' if g['ok'] else 'rejected')
                 stats[status] += 1
                 done[k] = dict(text=text.strip(), model=MODEL, guard=g, attempts=attempts, status=status,
                                created=time.strftime('%Y-%m-%d'), hash=h, prompt=PROMPT_VER,
-                               first_try=dict(numbers=first['mismatches'], style=first['style']))
+                               first_try=dict(numbers=first['mismatches'], style=first['style'], rank=first['rank']))
                 stats['first_num_err'] = stats.get('first_num_err', 0) + bool(first['mismatches'])
                 stats['first_style_err'] = stats.get('first_style_err', 0) + bool(first['style'])
                 print(f"{k:<24} {status:<9} 숫자 {g['checked']}개 대조, 불일치 {g['mismatches']}")

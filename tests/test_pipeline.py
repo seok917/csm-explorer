@@ -761,6 +761,117 @@ def test_pipeline_imports_are_installable():
                 assert top in sys.stdlib_module_names or top in local or top.lower() in req, (os.path.basename(f), m)
 
 
+# ---------- 2026-11-30 점검에서 찾은 문제의 회귀 테스트 ----------
+def test_rank_claim_guard():               # 숫자는 맞지만 순위가 틀린 문장('가장 큰 변동은 조정 추정치 변동')을 잡는지
+    from guard import rank_claims
+    r = dict(open=75537.3, new=7160.6, release=-3847.8, interest=1380.8, adjust=-1122.1, close=79108.9)   # 신한라이프 2026 상반기
+    assert rank_claims('가장 큰 변동은 조정 추정치 변동으로 −1,122억 원이었습니다.', r)            # 실제로는 신계약이 가장 큼
+    assert not rank_claims('가장 큰 변동은 신계약 CSM 7,161억 원입니다.', r)
+    assert not rank_claims('가장 크게 줄인 항목은 CSM 상각 −3,848억 원입니다.', r)                  # 음수 항목 중에서는 상각이 1위
+    assert rank_claims('가장 크게 늘린 항목은 이자부리 1,381억 원입니다.', r)                       # 양수 항목 1위는 신계약
+    assert not rank_claims('가장 크게 줄인 요인은 해지율 가정이며 조정 추정치 변동에 반영됐습니다.', r)   # 요인별 분해 표현은 판단하지 않음
+    assert not rank_claims('신계약으로 7,161억 원이 쌓였습니다.', r)
+    assert not rank_claims('신계약 CSM 7,161억 원이 가장 크게 기여했으며, 이자부리 1,381억 원도 증가 요인이었습니다.', r)   # 주어가 앞에 오는 문장(뒤의 이자부리를 가리키는 게 아님)
+    assert rank_claims('이자부리 1,381억 원이 가장 크게 기여했습니다.', r)
+
+
+def test_ai_rank_guard_retry():            # 순위가 틀린 답은 다시 쓰게 하고, 처음 틀린 내용을 기록
+    import importlib, ai_explain
+    importlib.reload(ai_explain)
+    tmp = tempfile.mkdtemp()
+    try:
+        json.dump({'companies': [dict(CO['신한라이프'], years={'2025': SH25})]},
+                  open(os.path.join(tmp, 'web.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+        answers = iter(['가장 큰 변동은 조정 추정치 변동 −8,470억 원입니다.',     # 2025년 신한라이프: 신계약 1조 6,460억 원이 가장 큼
+                        '가장 큰 변동은 신계약 CSM 1조 6,460억 원입니다.'])
+        ai_explain.D, ai_explain.call = tmp, (lambda msgs, key: next(answers))
+        os.environ['ANTHROPIC_API_KEY'] = 'test-key'
+        ai_explain.main()
+        out = json.load(open(os.path.join(tmp, 'ai_explanations.json'), encoding='utf-8'))['신한라이프|2025']
+        assert out['status'] == 'fixed' and out['first_try']['rank'] and not out['first_try']['numbers'], out
+    finally:
+        os.environ.pop('ANTHROPIC_API_KEY', None); shutil.rmtree(tmp)
+
+
+def test_ai_double_negative_style():       # '−1,122억 원 감소'(글자대로면 증가)는 표현 가드레일이 잡고, 정상 문장은 통과
+    import ai_explain
+    assert ai_explain.STYLE.search('조정 추정치 변동으로 −1,122억 원 감소했습니다')
+    assert ai_explain.STYLE.search('CSM 상각으로 −1조 2,000억 원이 줄었습니다')
+    assert not ai_explain.STYLE.search('조정 추정치 변동은 −8,470억 원으로 CSM을 줄였습니다')
+    assert not ai_explain.STYLE.search('CSM이 3,572억 원 감소했습니다')
+
+
+def test_shown_ai_text_has_no_wrong_rank_claim():   # 화면에 나가는 AI 설명에 원표와 다른 순위 표현이 없는지(생보·손보)
+    from guard import rank_claims
+    for p in (os.path.join(D, 'web.json'), os.path.join(ROOT, 'segments', 'nonlife', 'data', 'web.json')):
+        for c in json.load(open(p, encoding='utf-8'))['companies']:
+            for y, r in c['years'].items():
+                if r.get('ai'):
+                    assert not rank_claims(r['ai']['text'], r), (c['name'], y)
+
+
+def test_no_hardcoded_year_in_screen_and_summary():   # 새 연간 공시가 들어오면 기본 화면·예정표 평가가 자동으로 넘어가야 함
+    tpl = open(os.path.join(ROOT, 'site', 'template.html'), encoding='utf-8').read()
+    for bad in ("year: '2025'", "years['2025']", "includes('2025')", "['2023','2024','2025']"):
+        assert bad not in tpl, bad
+    for p in (os.path.join(D, 'schedule_summary.json'), os.path.join(ROOT, 'segments', 'nonlife', 'data', 'schedule_summary.json')):
+        J = json.load(open(p, encoding='utf-8'))
+        assert int(J['year_b']) == int(J['year_a']) + 1, J            # 비교한 두 연말을 자료에서 골라 함께 기록
+
+
+# ---------- 손익·자본 지표(금감원 FISIS 손익·재무상태표 통계) ----------
+def test_fin_metrics_follow_definitions():       # 손보: 화면 값을 원자료에서 따로 다시 계산해 대조 + 손익 항등식
+    import pandas as pd
+    NL = os.path.join(ROOT, 'segments', 'nonlife')
+    f = pd.read_csv(os.path.join(NL, 'raw', 'fisis_stats.csv'), dtype=str)
+    f['v'] = pd.to_numeric(f.value, errors='coerce')
+    raw = lambda co, ln, cd, bm: float(f[(f.co == co) & (f.list_no == ln) & (f.account_cd == cd) & (f.base_month == bm)
+                                         & ~f['column'].astype(str).str.contains('구성비')].v.iloc[0]) / 1e8
+    m = pd.read_csv(os.path.join(NL, 'data', 'fisis_metrics.csv'), dtype={'year': str}).set_index(['company', 'year'])
+    mv = pd.read_csv(os.path.join(NL, 'data', 'movement.csv'), dtype={'year': str}).set_index(['company', 'year'])
+    for co in ('삼성화재', 'DB손해보험', '메리츠화재'):
+        r = m.loc[(co, '2025')]
+        ins, inv, op, net = (raw(co, 'SI151', k, '202512') for k in 'ABCG')
+        eq, eq0 = raw(co, 'SI147', 'F', '202512'), raw(co, 'SI147', 'F', '202412')
+        assert abs(r.ins_pl - ins) < 0.01 and abs(r.inv_pl - inv) < 0.01 and abs(r.net - net) < 0.01 and abs(r.equity - eq) < 0.01, co
+        assert abs(ins + inv - op) < 1 and abs(r.op_pl - op) < 0.01, co                     # 보험손익 + 투자손익 = 영업이익
+        assert abs(r.roe - net / ((eq + eq0) / 2)) < 1e-3, (co, r.roe)                       # ROE = 순이익 ÷ 평균 자기자본
+        assert abs(r.csm_eq - mv.loc[(co, '2025')].close / eq) < 1e-3 and abs(r.rel_ins - -mv.loc[(co, '2025')].release / ins) < 1e-3, co
+    assert pd.isna(m.loc[('삼성화재', '2023')].roe) and pd.isna(m.loc[('삼성화재', '2026 상반기')].roe)   # 전년 말 자본이 없는 첫해·반기는 ROE 없음
+    assert pd.isna(m.loc[('NH농협손해보험', '2025')].rel_ins)                                             # 보험손익이 100억 원 이하(적자)면 비율 없음
+
+
+def test_fin_metrics_life_path_and_empty():       # 생보: 통계표가 아직 없으면 빈 열, 들어오면 같은 계정 코드로 계산
+    import pandas as pd, build_fisis
+    mv = pd.DataFrame(dict(company=['가', '가'], year=['2024', '2025'], close=[1000.0, 1200.0], release=[-80.0, -90.0])).set_index(['company', 'year'])
+    none = build_fisis.fin_metrics(pd.DataFrame(columns=['co', 'year', 'list_no', 'account_cd', 'column', 'v']), mv)
+    assert list(none.columns) == build_fisis.FIN_COLS and none.empty
+    rows = [('SH155', 'A', '금액', 2024, 300), ('SH155', 'B', '금액', 2024, 100), ('SH155', 'C', '금액', 2024, 400), ('SH155', 'G', '금액', 2024, 310),
+            ('SH155', 'A', '금액', 2025, 50), ('SH155', 'B', '금액', 2025, 250), ('SH155', 'C', '금액', 2025, 300), ('SH155', 'G', '금액', 2025, 240),
+            ('SH151', 'F', '금액', 2024, 2000), ('SH151', 'F', '구성비', 2024, 0.0000002), ('SH151', 'F', '금액', 2025, 2800)]
+    f = pd.DataFrame([dict(co='가', year=str(y), list_no=ln, account_cd=cd, column=col, v=v * 1e8) for ln, cd, col, y, v in rows])
+    r = build_fisis.fin_metrics(f, mv)
+    a, b = r.loc[('가', '2024')], r.loc[('가', '2025')]
+    assert a.ins_pl == 300 and a.net == 310 and a.equity == 2000 and pd.isna(a.roe)        # 구성비 열을 금액으로 읽지 않음, 전년 말 자본 없음 → ROE 없음
+    assert abs(b.roe - 240 / 2400) < 1e-9 and abs(b.csm_eq - 1200 / 2800) < 1e-9
+    assert abs(a.rel_ins - 80 / 300) < 1e-9 and pd.isna(b.rel_ins)                          # 보험손익 50억(100억 이하) → 비율 없음
+
+
+def test_r9_profit_identity_checked_for_shown_periods():   # 손익 통계가 있는 화면 기간은 모두 R9를 거치고, 걸린 항목은 검토 기록이 있어야 함
+    import pandas as pd
+    NL = os.path.join(ROOT, 'segments', 'nonlife', 'data')
+    ck = pd.read_csv(os.path.join(NL, 'checks.csv'), dtype={'year': str}).fillna('')
+    m = pd.read_csv(os.path.join(NL, 'fisis_metrics.csv'), dtype={'year': str}).dropna(subset=['ins_pl', 'inv_pl', 'op_pl'])
+    mv = pd.read_csv(os.path.join(NL, 'movement.csv'), dtype={'year': str})
+    shown = set(zip(mv.company, mv.year)) & set(zip(m.company, m.year))
+    r9 = ck[ck.rule == 'R9 손익 항등식']
+    assert set(zip(r9.company, r9.year)) == shown and len(shown) >= 50, (len(r9), len(shown))
+    assert (r9[r9.status != '통과'].decision != '').all()
+    for p in ('index.html', 'nonlife.html'):                                                 # 화면에 보기 전환·손익 패널·R9 설명이 들어 있음
+        html = open(os.path.join(ROOT, p), encoding='utf-8').read()
+        assert 'id="ovView"' in html and 'id="finPanel"' in html and 'data-rule="R9"' in html, p
+
+
 def pd_notna(v):
     import pandas as pd
     return pd.notna(v)
